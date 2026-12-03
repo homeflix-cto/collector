@@ -1,0 +1,31 @@
+name: 예약 실행 유지 (60일 비활성 방지)
+
+# 공개 저장소는 60일 동안 저장소 활동이 없으면 예약(schedule) 실행이 자동으로 꺼집니다.
+# 이 작업은 격주로 '워크플로 활성화' API 를 호출해 예약 실행이 꺼지지 않게 시도합니다.
+# ※ 이 방법이 60일 타이머를 실제로 초기화하는지는 GitHub 정책에 달려 있어 보장할 수 없습니다.
+#    Actions 탭에서 '링맥 기기 최신값 수집'이 'disabled' 로 표시되면 [Enable workflow] 를 눌러 주세요.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 1,15 * *'
+
+permissions:
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 🔁 워크플로 활성화 호출
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for wf in sync-ringmac.yml keepalive.yml; do
+            if gh api -X PUT "repos/${{ github.repository }}/actions/workflows/${wf}/enable"; then
+              echo "OK: ${wf}"
+            else
+              echo "경고: ${wf} 활성화 호출 실패(권한 또는 정책 확인)"
+            fi
+          done
