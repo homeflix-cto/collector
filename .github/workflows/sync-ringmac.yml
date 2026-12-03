@@ -1,0 +1,90 @@
+name: 링맥 기기 최신값 수집 (5분 간격 자동)
+
+# 링맥(RingMac) API 의 기기별 최신값을 읽어 Table API 의 `ringmac_devices` 테이블에 저장합니다.
+# 이 저장소는 공개(public)이므로 GitHub Actions 사용 시간이 무료입니다. 로그도 공개되므로 스크립트가 주소·측정값을 찍지 않도록 되어 있습니다.
+#
+# ■ 실행 방법 두 가지
+#  1) 수동(Run workflow): dry_run=true(기본)로 먼저 '저장 계획'만 확인하세요. run_minutes=0 이면 1회만 실행합니다.
+#  2) 자동(schedule): 3시간마다 시작해 약 345분 동안 interval_sec(기본 300초=5분)마다 반복합니다.
+#     → 앞 실행이 끝나기 전에 다음 실행이 '대기'하다가 바로 이어받으므로(concurrency) 거의 끊기지 않습니다.
+#     → 대기 중이던 오래된 예약 실행은 GitHub 이 '취소됨'으로 표시합니다(정상).
+#
+# ■ 자동 실행 스위치 (기본 꺼짐)
+#  Settings → Secrets and variables → Actions → **Variables** 탭에서 RINGMAC_AUTO = true 를 등록해야 자동으로 돕니다.
+#  간격을 바꾸려면 Variables 에 RINGMAC_INTERVAL_SEC (예: 600 = 10분)를 등록합니다. 없으면 300초입니다.
+#  지우거나 false 로 바꾸면 다음 예약부터 멈춥니다(이미 도는 실행은 Actions 화면에서 Cancel).
+#
+# ■ 필요한 Secrets (Settings → Secrets and variables → Actions → Secrets)
+#  AURAP_TABLE_API_BASE (필수) / RINGMAC_API_BASE, RINGMAC_API_VERSION (선택 — 비우면 기본 dev 서버 v3)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '저장 없이 계획만 출력 (true 권장 — 처음 실행 시, 이때는 1회만 실행)'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+      run_minutes:
+        description: '반복 시간(분). 0 = 1회만 실행'
+        required: false
+        default: '0'
+        type: string
+      interval_sec:
+        description: '반복 간격(초, 최소 30). 5분=300, 10분=600'
+        required: false
+        default: '300'
+        type: string
+  schedule:
+    - cron: '7 */3 * * *'     # UTC 기준 3시간마다(→ 앞 실행이 끝나면 이어받음). RINGMAC_AUTO 가 true 일 때만 실제 수집
+
+concurrency:
+  group: sync-ringmac
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    # 수동 실행은 항상 허용, 예약 실행은 저장소 변수 RINGMAC_AUTO == 'true' 일 때만
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.RINGMAC_AUTO == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: 📥 저장소 체크아웃
+        uses: actions/checkout@v4
+
+      - name: 🐍 Python 3.11 설치
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 📦 의존성 설치
+        run: pip install requests
+
+      - name: 🔎 스크립트 문법 점검
+        run: python -m py_compile scripts/sync_ringmac.py
+
+      - name: 💍 링맥 최신값 수집
+        env:
+          AURAP_TABLE_API_BASE: ${{ secrets.AURAP_TABLE_API_BASE }}
+          RINGMAC_API_BASE:     ${{ secrets.RINGMAC_API_BASE }}
+          RINGMAC_API_VERSION:  ${{ secrets.RINGMAC_API_VERSION }}
+          DRY_RUN:              ${{ github.event.inputs.dry_run == 'true' && '1' || '0' }}
+          RUN_MINUTES:          ${{ github.event_name == 'schedule' && '345' || github.event.inputs.run_minutes }}
+          INTERVAL_SEC:         ${{ github.event_name == 'schedule' && (vars.RINGMAC_INTERVAL_SEC || '300') || github.event.inputs.interval_sec }}
+          HISTORY_METRICS:      ${{ vars.RINGMAC_HISTORY_METRICS }}   # 비우면 전체(hr,hrv,spo2,temp,battery,signal), none=이력 끔
+        run: python scripts/sync_ringmac.py
+
+      - name: ❌ 실패 로그
+        if: failure()
+        run: |
+          echo "=========================================="
+          echo "❌ 링맥 수집 실패"
+          echo "  실행 시각: $(TZ='Asia/Seoul' date '+%Y-%m-%d %H:%M:%S KST')"
+          echo "  자세한 내용은 위 단계의 로그를 확인하세요."
+          echo "=========================================="
