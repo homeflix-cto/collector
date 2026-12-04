@@ -198,8 +198,8 @@ def _cognito_login():
     from botocore.config import Config
     from pycognito.aws_srp import AWSSRP
     client = boto3.client('cognito-idp', region_name=COGNITO_REGION, config=Config(signature_version=UNSIGNED))   # 사용자 로그인은 AWS 키가 필요 없다
-    aws = AWSSRP(username=RM_USER, password=RM_PASS, pool_id=COGNITO_POOL_ID, client_id=COGNITO_CLIENT_ID,
-                 pool_region=COGNITO_REGION, client=client)
+    # 주의: pycognito 는 pool_region 과 client 를 '동시에' 주면 ValueError 를 낸다 → 지역은 위 boto3 client 에만 지정한다.
+    aws = AWSSRP(username=RM_USER, password=RM_PASS, pool_id=COGNITO_POOL_ID, client_id=COGNITO_CLIENT_ID, client=client)
     tokens = aws.authenticate_user()
     res = tokens.get('AuthenticationResult') if isinstance(tokens, dict) else None
     res = res or {}
@@ -240,6 +240,8 @@ def get_token(force=False):
                 hint = ' — 사용자명·비밀번호 확인(Secret)'
             elif code in ('ResourceNotFoundException', 'InvalidParameterException'):
                 hint = ' — 사용자 풀 ID·지역 확인(Secret)'
+            if not hint and not isinstance(resp, dict):
+                hint = ' — %s' % _redact(e)[:100]      # 라이브러리 사용 오류 등 원인 파악용(비밀 값은 _redact 로 가림)
             print('  [WARN] 링맥 로그인 실패(%s)%s → 이 실행은 익명 조회로 계속(재시도 안 함)' % (_redact(code)[:60], hint))
         else:
             AUTH['retry_at'] = now + 600
