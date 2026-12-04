@@ -1,44 +1,64 @@
 #!/usr/bin/env python3
 """
-링맥(RingMac) 기기 최신값 수집 → aurap Table API `ringmac_devices` 저장
+링맥(RingMac) 기기 최신값 수집 → Table API `ringmac_devices` 저장   [공개 저장소용 · 로그 비식별 버전]
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-- 업스트림 : GET {RINGMAC_API_BASE}/{RINGMAC_API_VERSION}/devices   (기본 https://api.dev.ringmac.com/v3, 인증 없음 · dev 서버)
-             → 기기별 `latest`(심박·HRV·SpO2·체온·배터리·신호)만 읽음. 읽기 전용 호출만 한다(등록·수정·삭제·restart 호출 없음).
-- 저장     : tables/ringmac_devices (device_id 기준 upsert). 화면(ringmac.html)은 이 테이블만 읽는다 — 브라우저는 링맥을 직접 부르지 않음(CORS 차단됨).
-- 자동 등록 : 게이트웨이가 설치·활성화되면 링맥 목록에 기기가 자동으로 올라온다 → 이 스크립트가 처음 보는 device_id 를 그대로 새 행으로 만든다(사람이 고르지 않음).
-             기관(company_id)은 기기별이 아니라 '게이트웨이'에 한 번 지정하면 그 게이트웨이에 연결된 기기가 따라간다(화면에서 처리, 이 스크립트는 관여하지 않음).
-- 반복 수집 : RUN_MINUTES>0 이면 INTERVAL_SEC(기본 60초)마다 반복한다(예: 340분 동안 1분 간격). 0 이면 1회만 실행하고 끝낸다.
-             매 회 `tables/ringmac_sync`(name='ringmac' 1행)에 '마지막 실행·마지막 성공·오류'를 기록 → 화면이 수집 멈춤을 알아챈다.
-             한 회가 실패해도 다음 회에서 다시 시도하고, 연속 MAX_FAILS 회 실패하면 종료(실패 표시)한다.
-- 건드리지 않는 필드 : company_id · room_label · memo (화면에서 슈퍼관리자가 입력). 이 스크립트는 읽지도 덮어쓰지도 않는다.
+이 저장소는 공개(public)라서 GitHub Actions 로그를 누구나 볼 수 있다. 그래서 이 버전은 로그에 아래를 절대 찍지 않는다.
+  - Table API 주소(Secret): 오류 메시지에서도 '<TABLE_API>' 로 가린다.
+  - 기기별 측정값(심박·체온 등) : 건수만 출력한다.
+  - 기기 ID : 앞 2자 + *** + 뒤 4자 로 가려서 출력한다.
+  - 링맥 서버 주소를 Secret 으로 따로 지정한 경우 그 주소도 가린다(기본 dev 주소는 공개 값이라 그대로 표시).
+저장되는 데이터 내용(테이블 필드)은 원본(비공개 저장소 버전)과 같다. 데이터는 Table API 쪽에만 저장되고 이 저장소에는 없다.
+
+- 업스트림 : GET {RINGMAC_API_BASE}/{RINGMAC_API_VERSION}/devices   (기본 https://api.dev.ringmac.com/v3 · dev 서버)
+             읽기 전용 호출만 한다(등록·수정·삭제·restart 호출 없음).
+- 로그인(B안, 선택) : RINGMAC_USERNAME · RINGMAC_PASSWORD · RINGMAC_COGNITO_POOL_ID 가 모두 있으면 링맥 운영자 계정(AWS Cognito SRP, pycognito 라이브러리)으로
+             로그인해 'Authorization: Bearer <액세스 토큰>' 으로 조회한다 → 시계(watch) 기기·보정 혈압 등 로그인해야 보이는 값을 받을 수 있다.
+             토큰은 15분 만료라 약 14분마다 다시 받고, 401 이면 1회 다시 로그인한다. 하나라도 없거나 로그인에 실패하면 예전처럼 익명 조회로 계속한다.
+             ※ 로그인에 실패한 회차(익명 조회)에는 '목록에 없는 기기 비활성 처리'를 건너뛴다(로그인해야 보이던 시계가 잠깐 꺼짐으로 바뀌는 것을 막기 위해).
+             ※ 비밀번호 오류 등 '다시 해도 소용없는' 실패는 이 실행에서는 재시도하지 않는다(Cognito 계정 잠금 방지).
+             ※ 사용자명·비밀번호·풀 ID·토큰은 로그에 절대 찍지 않는다(오류 문구에서도 가림).
+- 저장     : tables/ringmac_devices (device_id 기준 upsert). 화면은 이 테이블만 읽는다.
+- 반복 수집 : RUN_MINUTES>0 이면 INTERVAL_SEC(기본 300초 = 5분)마다 반복한다. 0 이면 1회만 실행하고 끝낸다.
+             매 회 `tables/ringmac_sync`(name='ringmac' 1행)에 '마지막 실행·마지막 성공·오류'를 기록한다.
+             한 회가 실패해도 다음 회에 다시 시도하고, 연속 MAX_FAILS 회 실패하면 종료(실패 표시)한다.
+- 건드리지 않는 필드 : company_id · room_label · memo (화면에서 사람이 입력). 읽지도 덮어쓰지도 않는다.
 - 업스트림 목록에서 사라진 기기는 삭제하지 않고 active=false 로만 바꾼다(다시 나타나면 true).
 - 값 처리 : 0·255 는 기기 대체값이라 버림 / 범위 밖 값 버림 / 체온은 0.1℃ 정수 ÷10.
-- 링맥 제공값 전부 저장(139차) : 혈압(latest.bp 의 value·value_min·raw_value·raw_value_min·측정 시각), ota_note, tz_offset_min 은 변환·판정 없이 그대로 저장하고,
-             기기 1건의 응답 원본 JSON 전체를 raw_json(문자열)에 저장한다(링맥이 새 항목을 추가해도 화면 '링맥 원본 데이터'에 자동 반영). 혈압은 이력(ringmac_history)에는 쌓지 않는다.
-- 바뀐 값이 없는 기기는 쓰지 않는다(Table API 호출 최소화).  업스트림 응답이 비어 있으면 그 회는 아무것도 바꾸지 않고 실패로 친다.
-- DRY_RUN=1 : 1회만 실행. 업스트림만 읽고 저장 계획(생성·갱신·비활성 건수와 샘플)만 출력. Table API 는 읽기만 하고 생존 신호도 쓰지 않는다.
-- 측정 이력 : 기기의 측정 시각(hr_at 등)이 저장된 값과 달라졌을 때(= 새 측정이 도착했을 때) tables/ringmac_history 에 1건씩 추가한다.
-             (심박·HRV·산소·체온·배터리·신호, 같은 측정은 한 번만). 이력 저장이 실패하면 그 측정 항목은 기기 행에도 반영하지 않아 다음 회에 다시 시도한다.
-             드물게 '이력은 저장됐는데 기기 행 갱신이 실패'하면 다음 회에 같은 측정이 한 번 더 기록될 수 있다 → 일별 요약(summarize_ringmac.py)이 (기기·종류·측정시각)으로 중복을 제거한다.
-             일별 요약은 이 스크립트가 아니라 summarize_ringmac.py 가 따로 계산한다.
-- 알람·알림톡 : 연동하지 않는다. alarm_grade·daily_vitals 는 읽지도 쓰지도 않는다(링맥은 별도 테이블).
-- 환경변수 : AURAP_TABLE_API_BASE(필수), RINGMAC_API_BASE, RINGMAC_API_VERSION, DRY_RUN, RUN_MINUTES(기본 0), INTERVAL_SEC(기본 60, 최소 30),
+- 링맥 제공값 전부 저장 : 혈압, ota_note, tz_offset_min 은 그대로, 기기 1건의 응답 원본 JSON 은 raw_json 에 저장.
+- 바뀐 값이 없는 기기는 쓰지 않는다. 업스트림 응답이 비어 있으면 그 회는 아무것도 바꾸지 않고 실패로 친다.
+- DRY_RUN=1 : 1회만 실행. 업스트림만 읽고 저장 계획(건수)만 출력. Table API 는 읽기만 하고 생존 신호도 쓰지 않는다.
+- 측정 이력 : 기기의 측정 시각이 저장된 값과 달라졌을 때(새 측정) tables/ringmac_history 에 1건씩 추가한다(같은 측정은 한 번만).
+             5분 간격 수집이면 5분 사이의 중간 측정은 놓칠 수 있다(최신값만 보이기 때문).
+- 환경변수 : AURAP_TABLE_API_BASE(필수·Secret), RINGMAC_API_BASE, RINGMAC_API_VERSION,
+             RINGMAC_USERNAME, RINGMAC_PASSWORD, RINGMAC_COGNITO_POOL_ID(로그인용 Secret 3종), RINGMAC_COGNITO_CLIENT_ID(선택·기본값 내장), RINGMAC_COGNITO_REGION(선택·풀 ID 에서 자동), DRY_RUN, RUN_MINUTES(기본 0), INTERVAL_SEC(기본 300, 최소 30),
              HISTORY_METRICS(기본 hr,hrv,spo2,temp,battery,signal — 쉼표로 일부만 지정, 'none' 이면 이력 저장 끔)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 """
 
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urlparse
 
 import requests
 
+DEFAULT_RM_BASE = 'https://api.dev.ringmac.com'
 TABLE_API_BASE = os.environ.get('AURAP_TABLE_API_BASE', '').strip().rstrip('/')
-RM_BASE = (os.environ.get('RINGMAC_API_BASE') or 'https://api.dev.ringmac.com').strip().rstrip('/')
+RM_BASE = (os.environ.get('RINGMAC_API_BASE') or DEFAULT_RM_BASE).strip().rstrip('/')
 RM_VER = (os.environ.get('RINGMAC_API_VERSION') or 'v3').strip().strip('/')
 DRY_RUN = os.environ.get('DRY_RUN', '0').strip() == '1'
+
+# 링맥 운영자 로그인(Cognito) — 모두 Secret. 하나라도 비면 로그인을 건너뛰고 익명 조회.
+RM_USER = (os.environ.get('RINGMAC_USERNAME') or '').strip()
+RM_PASS = (os.environ.get('RINGMAC_PASSWORD') or '').strip('\r\n')
+COGNITO_POOL_ID = (os.environ.get('RINGMAC_COGNITO_POOL_ID') or '').strip()
+COGNITO_CLIENT_ID = (os.environ.get('RINGMAC_COGNITO_CLIENT_ID') or '45lbl0c6cffh4dic7kq9oheutb').strip()     # 링맥 문서의 공개 클라이언트 ID
+COGNITO_REGION = (os.environ.get('RINGMAC_COGNITO_REGION') or '').strip() or (
+    COGNITO_POOL_ID.split('_')[0] if '_' in COGNITO_POOL_ID else 'ap-northeast-3')
+LOGIN_WANTED = bool(RM_USER and RM_PASS and COGNITO_POOL_ID)
 
 
 def _env_int(name, default):
@@ -49,8 +69,60 @@ def _env_int(name, default):
 
 
 RUN_MINUTES = 0 if DRY_RUN else max(0, _env_int('RUN_MINUTES', 0))
-INTERVAL_SEC = max(30, _env_int('INTERVAL_SEC', 60))
-MAX_FAILS = 10          # 연속 실패 허용 횟수(1분 간격이면 약 10분)
+INTERVAL_SEC = max(30, _env_int('INTERVAL_SEC', 300))
+MAX_FAILS = max(6, 600 // INTERVAL_SEC)     # 연속 실패 허용 횟수(5분 간격이면 6회 ≈ 30분)
+
+
+# ── 로그 비식별 ─────────────────────────────────────────────────────────────
+def _secret_parts():
+    """로그에서 가릴 문자열 목록(긴 것부터)."""
+    parts = []
+    for base, label in ((TABLE_API_BASE, '<TABLE_API>'), (RM_BASE if RM_BASE != DEFAULT_RM_BASE else '', '<RINGMAC_API>')):
+        if not base:
+            continue
+        parts.append((base, label))
+        try:
+            u = urlparse(base)
+            if u.netloc:
+                parts.append((u.netloc, label + '_HOST'))
+            if u.hostname and u.hostname != u.netloc:
+                parts.append((u.hostname, label + '_HOST'))
+            path = (u.path or '').rstrip('/')
+            if len(path) > 1:
+                parts.append((path, label + '_PATH'))
+        except Exception:
+            pass
+    # 로그인 정보(4자 미만은 오탐이 많아 제외 — 실제 비밀번호는 12자 이상)
+    for val, label in ((RM_PASS, '<PW>'), (RM_USER, '<USER>'), (COGNITO_POOL_ID, '<POOL>')):
+        if val and len(val) >= 4:
+            parts.append((val, label))
+    if RM_USER and '@' in RM_USER and len(RM_USER.split('@')[0]) >= 3:
+        parts.append((RM_USER.split('@')[0], '<USER>'))
+    parts.sort(key=lambda p: -len(p[0]))
+    return parts
+
+
+_SECRET_PARTS = _secret_parts()
+_JWT_RE = re.compile(r'eyJ[A-Za-z0-9_\-]{5,}(?:\.[A-Za-z0-9_\-]+){1,2}')
+_BEARER_RE = re.compile(r'(?i)bearer\s+[A-Za-z0-9_\-\.=]+')
+
+
+def _redact(text):
+    s = str(text)
+    for needle, label in _SECRET_PARTS:
+        s = s.replace(needle, label)
+    s = _JWT_RE.sub('<TOKEN>', s)
+    s = _BEARER_RE.sub('Bearer <TOKEN>', s)
+    return s
+
+
+def _mask(did):
+    """기기 ID 가리기: 'ta7608-b580' → 'ta***b580'"""
+    s = str(did or '')
+    if len(s) <= 6:
+        return '***'
+    return '%s***%s' % (s[:2], s[-4:])
+
 
 # ── 측정 이력 설정 ──────────────────────────────────────────────────────────
 HISTORY_TABLE = 'tables/ringmac_history'
@@ -91,7 +163,8 @@ def now_kst_iso():
 
 # ── HTTP ────────────────────────────────────────────────────────────────────
 def _request(method, url, retries=3, **kwargs):
-    """429·5xx·네트워크 오류는 재시도. 4xx 는 그대로 돌려줌. (POST 는 호출하는 쪽에서 retries=1 로 중복 생성 방지)"""
+    """429·5xx·네트워크 오류는 재시도. 4xx 는 그대로 돌려줌. (POST 는 호출하는 쪽에서 retries=1 로 중복 생성 방지)
+    오류 메시지에는 주소를 가려서 담는다(공개 로그 보호)."""
     kwargs.setdefault('timeout', 30)
     last_err = ''
     for attempt in range(1, retries + 1):
@@ -104,22 +177,110 @@ def _request(method, url, retries=3, **kwargs):
                     continue
             return r
         except requests.RequestException as e:
-            last_err = str(e)
+            last_err = _redact(e)
             if attempt < retries:
                 time.sleep(3 * attempt)
-    raise RuntimeError('%s %s 실패: %s' % (method, url, last_err))
+    raise RuntimeError('%s %s 실패: %s' % (method, _redact(url), _redact(last_err)))
+
+
+# ── 링맥 로그인(Cognito SRP, 선택) ──────────────────────────────────────────────
+# 다시 해도 소용없는 실패(자격 증명·계정 상태 문제). 이 실행에서는 더 시도하지 않는다(반복 시도하면 Cognito 가 계정을 잠글 수 있음).
+_FATAL_AUTH = ('NotAuthorizedException', 'ForceChangePasswordException', 'UserNotFoundException', 'UserNotConfirmedException',
+               'PasswordResetRequiredException', 'ResourceNotFoundException', 'InvalidParameterException',
+               'InvalidPasswordException', 'ValueError', 'ModuleNotFoundError', 'ImportError')
+AUTH = {'token': None, 'exp': 0.0, 'dead': False, 'retry_at': 0.0, 'announced': False, 'last_authed': False}
+
+
+def _cognito_login():
+    """pycognito 로 SRP 로그인 → (액세스 토큰, 유효 초). 라이브러리는 로그인을 쓸 때만 불러온다(익명 모드에서는 불필요)."""
+    import boto3
+    from botocore import UNSIGNED
+    from botocore.config import Config
+    from pycognito.aws_srp import AWSSRP
+    client = boto3.client('cognito-idp', region_name=COGNITO_REGION, config=Config(signature_version=UNSIGNED))   # 사용자 로그인은 AWS 키가 필요 없다
+    aws = AWSSRP(username=RM_USER, password=RM_PASS, pool_id=COGNITO_POOL_ID, client_id=COGNITO_CLIENT_ID,
+                 pool_region=COGNITO_REGION, client=client)
+    tokens = aws.authenticate_user()
+    res = tokens.get('AuthenticationResult') if isinstance(tokens, dict) else None
+    res = res or {}
+    tok = res.get('AccessToken')
+    if not tok:
+        raise RuntimeError('AccessToken 없음')
+    try:
+        ttl = int(res.get('ExpiresIn') or 900)
+    except (TypeError, ValueError):
+        ttl = 900
+    return tok, ttl
+
+
+def get_token(force=False):
+    """유효한 액세스 토큰(없으면 None → 익명 조회). 로그인 설정이 없으면 항상 None."""
+    if not LOGIN_WANTED or AUTH['dead']:
+        return None
+    now = time.time()
+    if not force and AUTH['token'] and now < AUTH['exp']:
+        return AUTH['token']
+    if now < AUTH['retry_at']:
+        return None
+    AUTH['token'] = None
+    try:
+        tok, ttl = _cognito_login()
+    except Exception as e:
+        resp = getattr(e, 'response', None)
+        code = ''
+        if isinstance(resp, dict):
+            code = str((resp.get('Error') or {}).get('Code') or '')
+        code = code or type(e).__name__
+        if code in _FATAL_AUTH:
+            AUTH['dead'] = True
+            hint = ''
+            if code == 'ForceChangePasswordException':
+                hint = ' — 임시 비밀번호 상태입니다. 링맥 대시보드에서 새 비밀번호를 먼저 설정하세요'
+            elif code == 'NotAuthorizedException':
+                hint = ' — 사용자명·비밀번호 확인(Secret)'
+            elif code in ('ResourceNotFoundException', 'InvalidParameterException'):
+                hint = ' — 사용자 풀 ID·지역 확인(Secret)'
+            print('  [WARN] 링맥 로그인 실패(%s)%s → 이 실행은 익명 조회로 계속(재시도 안 함)' % (_redact(code)[:60], hint))
+        else:
+            AUTH['retry_at'] = now + 600
+            print('  [WARN] 링맥 로그인 일시 실패(%s) → 10분 뒤 다시 시도, 그동안 익명 조회' % _redact(code)[:60])
+        return None
+    AUTH['token'] = tok
+    AUTH['exp'] = now + max(60, min(ttl - 60, 840))
+    if not AUTH['announced']:
+        print('  [OK] 링맥 로그인 성공(토큰 약 %d분마다 자동 갱신)' % max(1, min(ttl - 60, 840) // 60))
+        AUTH['announced'] = True
+    return tok
 
 
 # ── 업스트림 ────────────────────────────────────────────────────────────────
 def fetch_upstream():
     url = '%s/%s/devices' % (RM_BASE, RM_VER)
-    r = _request('GET', url, headers={'Accept': 'application/json'})
+    base_headers = {'Accept': 'application/json'}
+    r = None
+    AUTH['last_authed'] = False
+    tok = get_token()
+    for attempt in (1, 2):
+        if not tok:
+            break
+        r = _request('GET', url, headers=dict(base_headers, Authorization='Bearer ' + tok))
+        if r.status_code == 200:
+            AUTH['last_authed'] = True
+            break
+        if r.status_code in (401, 403) and attempt == 1:
+            print('  [WARN] 링맥이 토큰을 거부함(HTTP %s) → 다시 로그인' % r.status_code)
+            tok = get_token(force=True)
+            continue
+        print('  [WARN] 로그인 조회 HTTP %s → 이번 회는 익명 조회로 대신함' % r.status_code)
+        break
+    if not AUTH['last_authed']:
+        r = _request('GET', url, headers=base_headers)           # 익명 조회(로그인 안 쓰거나 실패했을 때)
     if r.status_code != 200:
-        raise RuntimeError('링맥 목록 조회 HTTP %s: %s' % (r.status_code, r.text[:200]))
+        raise RuntimeError('링맥 목록 조회 HTTP %s: %s' % (r.status_code, _redact(r.text[:200])))
     j = r.json()
     devices = j.get('devices') if isinstance(j, dict) else j
     if not isinstance(devices, list):
-        raise RuntimeError('링맥 응답 형식 이상(목록 아님): %s' % str(j)[:200])
+        raise RuntimeError('링맥 응답 형식 이상(목록 아님)')
     return [d for d in devices if isinstance(d, dict) and d.get('device_id')]
 
 
@@ -218,7 +379,7 @@ def fetch_existing():
     while True:
         r = _request('GET', '%s/%s' % (TABLE_API_BASE, TABLE), params={'limit': 500, 'page': page})
         if r.status_code != 200:
-            raise RuntimeError('ringmac_devices 조회 HTTP %s: %s' % (r.status_code, r.text[:200]))
+            raise RuntimeError('ringmac_devices 조회 HTTP %s: %s' % (r.status_code, _redact(r.text[:200])))
         j = r.json()
         data = j.get('data') or []
         rows.extend(data)
@@ -307,7 +468,7 @@ def history_post(body):
         r = _request('POST', '%s/%s' % (TABLE_API_BASE, HISTORY_TABLE), retries=1, json=body)
         return r.status_code in (200, 201)
     except Exception as e:
-        print('    [WARN] 이력 저장 예외: %s' % e)
+        print('    [WARN] 이력 저장 예외: %s' % _redact(e)[:150])
         return False
 
 
@@ -349,7 +510,7 @@ def heartbeat(state, body):
             print('  [WARN] 생존 신호 생성 HTTP %s' % r.status_code)
             return
     except Exception as e:
-        print('  [WARN] 생존 신호 기록 실패(수집은 계속): %s' % e)
+        print('  [WARN] 생존 신호 기록 실패(수집은 계속): %s' % _redact(e)[:150])
 
 
 # ── 1회 수집 ────────────────────────────────────────────────────────────────
@@ -363,7 +524,6 @@ def run_once(collected_at):
     seen = set()
     st = {'total': len(upstream), 'gateways': 0, 'new': 0, 'upd': 0, 'same': 0, 'off': 0, 'fail': 0, 'kinds': {},
           'hist': 0, 'hist_fail': 0}
-    shown = 0
 
     for d in upstream:
         fields = build_fields(d, collected_at)
@@ -376,9 +536,7 @@ def run_once(collected_at):
 
         if row is None:                                # 처음 보는 기기 → 자동 등록
             st['new'] += 1
-            print('    [NEW] %s (%s) gateway=%s hr=%s hrv=%s spo2=%s temp=%s bat=%s%s' % (
-                did, fields['kind'], fields['gateway'] or '-', fields['hr'], fields['hrv'], fields['spo2'],
-                fields['temp_c'], fields['battery'], fields['battery_unit'] or ''))
+            print('    [NEW] %s (%s)' % (_mask(did), fields['kind']))
             if DRY_RUN:
                 if HISTORY_METRICS:
                     st['hist'] += len(new_measurements(fields, None, collected_at))
@@ -387,7 +545,7 @@ def run_once(collected_at):
             if not ok:
                 st['fail'] += 1
                 st['new'] -= 1
-                print('    [FAIL] 생성 실패 %s → HTTP %s' % (did, code))
+                print('    [FAIL] 생성 실패 %s → HTTP %s' % (_mask(did), code))
             elif HISTORY_METRICS:
                 # 기기 행이 만들어진 뒤에만 이력을 쓴다(만들기 실패 시 다음 회에 새 기기로 다시 처리되므로 중복 방지)
                 for metric, body in new_measurements(fields, None, collected_at):
@@ -395,7 +553,7 @@ def run_once(collected_at):
                         st['hist'] += 1
                     else:
                         st['hist_fail'] += 1
-                        print('    [FAIL] 이력 저장 실패 %s %s' % (did, metric))
+                        print('    [FAIL] 이력 저장 실패 %s %s' % (_mask(did), metric))
             continue
 
         # 새 측정이 도착했으면 이력에 먼저 기록. 실패한 항목은 기기 행에도 반영하지 않아 다음 회에 다시 새 측정으로 잡힘
@@ -412,7 +570,7 @@ def run_once(collected_at):
                         st['hist_fail'] += 1
                         for k in HIST_GROUPS[metric]['drop']:
                             fields.pop(k, None)
-                        print('    [FAIL] 이력 저장 실패 %s %s → 기기 행 갱신도 미룸(다음 회 재시도)' % (did, metric))
+                        print('    [FAIL] 이력 저장 실패 %s %s → 기기 행 갱신도 미룸(다음 회 재시도)' % (_mask(did), metric))
 
         diff = changed_fields(row, fields)
         if not diff:
@@ -421,29 +579,31 @@ def run_once(collected_at):
         st['upd'] += 1
         diff['collected_at'] = collected_at
         if DRY_RUN:
-            if shown < 5:
-                shown += 1
-                print('    [UPD] %s 바뀐 필드: %s' % (did, ', '.join(sorted(k for k in diff if k != 'collected_at'))))
             continue
         ok, code = table_patch(row.get('id'), diff)
         if not ok:
             st['fail'] += 1
             st['upd'] -= 1
-            print('    [FAIL] 갱신 실패 %s → HTTP %s' % (did, code))
+            print('    [FAIL] 갱신 실패 %s → HTTP %s' % (_mask(did), code))
 
     # 업스트림에서 사라진 기기 → 삭제하지 않고 비활성만
+    # 로그인을 쓰는 설정인데 이번 회가 익명 조회였다면, 로그인해야 보이는 기기(시계 등)가 목록에 없는 것이므로 비활성 처리를 건너뛴다.
+    skip_off = LOGIN_WANTED and not AUTH['last_authed']
+    if skip_off:
+        print('    [SKIP] 익명 조회 회차 → 목록에 없는 기기 비활성 처리를 건너뜀')
+    st['auth'] = bool(AUTH['last_authed'])
     for did, row in existing.items():
-        if did in seen or row.get('active') is False:
+        if skip_off or did in seen or row.get('active') is False:
             continue
         st['off'] += 1
-        print('    [OFF] %s → 업스트림 목록에 없음%s' % (did, '(비활성 예정)' if DRY_RUN else '(비활성 처리)'))
+        print('    [OFF] %s → 업스트림 목록에 없음%s' % (_mask(did), '(비활성 예정)' if DRY_RUN else '(비활성 처리)'))
         if DRY_RUN:
             continue
         ok, code = table_patch(row.get('id'), {'active': False, 'collected_at': collected_at})
         if not ok:
             st['fail'] += 1
             st['off'] -= 1
-            print('    [FAIL] 비활성 실패 %s → HTTP %s' % (did, code))
+            print('    [FAIL] 비활성 실패 %s → HTTP %s' % (_mask(did), code))
     return st
 
 
@@ -451,13 +611,14 @@ def run_once(collected_at):
 def main():
     loop = RUN_MINUTES > 0
     print('=' * 60)
-    print('  ▶ 스크립트: sync_ringmac.py  (링맥 최신값 → ringmac_devices)')
+    print('  ▶ 스크립트: sync_ringmac.py  (링맥 최신값 → ringmac_devices, 공개 로그 비식별 버전)')
     print('  시작 시각  : %s KST' % now_kst_iso())
-    print('  업스트림   : %s/%s/devices  (읽기 전용 호출)' % (RM_BASE, RM_VER))
+    print('  업스트림   : %s  (읽기 전용 호출)' % ('%s/%s/devices' % (RM_BASE, RM_VER) if RM_BASE == DEFAULT_RM_BASE else '(Secret 으로 지정됨 — 비공개)'))
+    print('  링맥 로그인: %s' % ('사용(Secret 3종 확인됨 — 값은 출력하지 않음)' if LOGIN_WANTED else '건너뜀(RINGMAC_USERNAME·RINGMAC_PASSWORD·RINGMAC_COGNITO_POOL_ID 중 비어 있음) → 익명 조회'))
     print('  DRY_RUN    : %s' % ('✅ ON  — 1회만, 저장 없이 계획만 출력' if DRY_RUN else '❌ OFF — Table API 에 저장'))
     print('  실행 방식  : %s' % ('반복 — %d분 동안 %d초 간격' % (RUN_MINUTES, INTERVAL_SEC) if loop else '1회 실행'))
     print('  측정 이력  : %s' % (', '.join(HISTORY_METRICS) + ' → tables/ringmac_history' if HISTORY_METRICS else '끔(HISTORY_METRICS=none)'))
-    print('  알람·알림톡: 연동 없음 (alarm_grade·daily_vitals 미사용)')
+    print('  로그 보호  : Table API 주소·측정값·로그인 정보 미출력, 기기 ID 마스킹')
     print('=' * 60)
 
     if not TABLE_API_BASE:
@@ -483,11 +644,11 @@ def main():
             new_total += st['new']
             if st['fail'] or st['hist_fail']:
                 err = '일부 저장 실패 %d건(이력 %d건)' % (st['fail'] + st['hist_fail'], st['hist_fail'])
-            print('  [%s] #%d 기기 %d대(게이트웨이 %d) · 신규 %d / 갱신 %d / 변경 없음 %d / 비활성 %d / 실패 %d · 이력 %s%d건' % (
+            print('  [%s] #%d 기기 %d대(게이트웨이 %d) · 신규 %d / 갱신 %d / 변경 없음 %d / 비활성 %d / 실패 %d · 이력 %s%d건 · %s' % (
                 collected_at[11:19], cycle, st['total'], st['gateways'], st['new'], st['upd'], st['same'], st['off'], st['fail'],
-                '(예정) ' if DRY_RUN else '+', st['hist']))
+                '(예정) ' if DRY_RUN else '+', st['hist'], '로그인 조회' if st.get('auth') else '익명 조회'))
         except Exception as e:
-            err = str(e)[:200]
+            err = _redact(e)[:200]
             print('  [%s] #%d [ERR] %s' % (collected_at[11:19], cycle, err))
 
         fails = fails + 1 if err else 0
