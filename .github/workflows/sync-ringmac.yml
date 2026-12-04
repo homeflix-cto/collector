@@ -89,7 +89,7 @@ jobs:
           DRY_RUN:              ${{ github.event.inputs.dry_run == 'true' && '1' || '0' }}
           RUN_MINUTES:          ${{ github.event_name == 'schedule' && '345' || github.event.inputs.run_minutes }}
           INTERVAL_SEC:         ${{ github.event_name == 'schedule' && (vars.RINGMAC_INTERVAL_SEC || '300') || github.event.inputs.interval_sec }}
-          HISTORY_METRICS:      ${{ vars.RINGMAC_HISTORY_METRICS }}   # 비우면 전체(hr,hrv,spo2,temp,battery,signal), none=이력 끔
+          HISTORY_METRICS:      ${{ vars.RINGMAC_HISTORY_METRICS }}   # 비우면 전체(hr,hrv,spo2,temp,battery,signal,bp), none=이력 끔
         run: python scripts/sync_ringmac.py
 
       - name: ❌ 실패 로그
