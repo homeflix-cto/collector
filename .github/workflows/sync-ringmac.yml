@@ -1,29 +1,29 @@
-name: 링맥 기기 최신값 수집 (1분 간격 자동)
+name: 링맥 기기 최신값 수집 (5분 간격 자동)
 
-# 링맥(RingMac) API 의 기기별 최신값(심박·HRV·SpO2·체온·배터리·신호)을 읽어
-# aurap 의 `ringmac_devices` 테이블에 저장합니다. 화면(ringmac.html)은 이 테이블만 읽습니다.
-#
-# ■ 동작 방식
-#  - 읽기 전용: 링맥 서버에는 GET 만 보냅니다(등록·수정·삭제·restart 호출 없음).
-#  - 게이트웨이가 설치되면 링맥 목록에 기기가 자동으로 올라오고, 이 작업이 새 기기를 자동 등록합니다(사람이 고르지 않음).
-#  - 알람·알림톡은 연동하지 않습니다(alarm_grade·daily_vitals 미사용).
-#  - 새 측정이 도착할 때마다 `ringmac_history`(측정 이력)에 1건씩 쌓습니다. 일별 요약은 별도 작업 '링맥 일별 요약'(summarize-ringmac.yml)이 만듭니다.
-#    이력을 끄려면 저장소 Variables 에 RINGMAC_HISTORY_METRICS = none, 일부만 쌓으려면 hr,hrv,spo2,temp,battery,signal 중 쉼표로 지정합니다.
+# 링맥(RingMac) API 의 기기별 최신값을 읽어 Table API 의 `ringmac_devices` 테이블에 저장합니다.
+# 이 저장소는 공개(public)이므로 GitHub Actions 사용 시간이 무료입니다. 로그도 공개되므로 스크립트가 주소·측정값을 찍지 않도록 되어 있습니다.
 #
 # ■ 실행 방법 두 가지
 #  1) 수동(Run workflow): dry_run=true(기본)로 먼저 '저장 계획'만 확인하세요. run_minutes=0 이면 1회만 실행합니다.
-#  2) 자동(schedule): 3시간마다 시작해 약 345분 동안 interval_sec(60초)마다 반복합니다.
+#  2) 자동(schedule): 3시간마다 시작해 약 345분 동안 interval_sec(기본 300초=5분)마다 반복합니다.
 #     → 앞 실행이 끝나기 전에 다음 실행이 '대기'하다가 바로 이어받으므로(concurrency) 거의 끊기지 않습니다.
 #     → 대기 중이던 오래된 예약 실행은 GitHub 이 '취소됨'으로 표시합니다(정상).
 #
 # ■ 자동 실행 스위치 (기본 꺼짐)
-#  저장소 Settings → Secrets and variables → Actions → **Variables** 탭에서
-#  RINGMAC_AUTO = true 를 등록해야 자동으로 돕니다. 지우거나 false 로 바꾸면 다음 예약부터 멈춥니다(이미 도는 실행은 Actions 화면에서 Cancel).
+#  Settings → Secrets and variables → Actions → **Variables** 탭에서 RINGMAC_AUTO = true 를 등록해야 자동으로 돕니다.
+#  간격을 바꾸려면 Variables 에 RINGMAC_INTERVAL_SEC (예: 600 = 10분)를 등록합니다. 없으면 300초입니다.
+#  지우거나 false 로 바꾸면 다음 예약부터 멈춥니다(이미 도는 실행은 Actions 화면에서 Cancel).
 #
-# ■ 비용 주의 (GitHub Actions 사용 시간)
-#  1분 간격으로 24시간 돌리면 월 약 43,200분을 씁니다.
-#  - 공개(public) 저장소: 무료·무제한(60일간 저장소 활동이 없으면 schedule 이 자동 비활성 → 가끔 커밋/수동 실행 필요)
-#  - 비공개(private) 저장소: 무료 한도(월 2,000분 내외)를 크게 넘어 추가 요금이 생길 수 있음 → 켜기 전에 반드시 확인하세요.
+# ■ 이어받기 보장 (2026-12-04 추가)
+#  GitHub 예약(schedule)은 늦거나 빠질 수 있어, 앞 실행이 끝났는데 다음 실행이 안 오면 수집이 통째로 멈춥니다.
+#  그래서 반복 실행이 끝나는 마지막 단계에서 **스스로 다음 실행을 예약(workflow_dispatch)** 합니다. 예약(cron)은 보조로 남겨 둡니다.
+#  멈추려면 RINGMAC_AUTO 변수를 지우거나 false 로 바꾸세요(다음 이어받기부터 중단. 이미 대기 중인 실행은 Actions 화면에서 Cancel).
+#
+# ■ 필요한 Secrets (Settings → Secrets and variables → Actions → Secrets)
+#  AURAP_TABLE_API_BASE (필수) / RINGMAC_API_BASE, RINGMAC_API_VERSION (선택 — 비우면 기본 dev 서버 v3)
+#  [링맥 운영자 로그인 — B안, 선택] RINGMAC_USERNAME, RINGMAC_PASSWORD, RINGMAC_COGNITO_POOL_ID  (3개가 모두 있어야 로그인 수집, 하나라도 비면 예전처럼 익명 수집)
+#   → 로그인하면 시계(watch) 기기와 보정 혈압 등 로그인해야 보이는 값을 받습니다. 값은 로그에 찍히지 않습니다.
+#   → 임시 비밀번호 상태의 계정은 로그인되지 않습니다. 링맥 대시보드에서 새 비밀번호를 먼저 설정하세요.
 
 on:
   workflow_dispatch:
@@ -42,16 +42,20 @@ on:
         default: '0'
         type: string
       interval_sec:
-        description: '반복 간격(초, 최소 30)'
+        description: '반복 간격(초, 최소 30). 5분=300, 10분=600'
         required: false
-        default: '60'
+        default: '300'
         type: string
   schedule:
-    - cron: '7 */3 * * *'     # UTC 기준 3시간마다(→ 앞 실행이 끝나면 이어받음). 스위치(RINGMAC_AUTO)가 true 일 때만 실제 수집
+    - cron: '7 */3 * * *'     # UTC 기준 3시간마다(→ 앞 실행이 끝나면 이어받음). RINGMAC_AUTO 가 true 일 때만 실제 수집
 
 concurrency:
   group: sync-ringmac
   cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write      # 마지막 단계에서 다음 실행을 스스로 예약(workflow_dispatch)하기 위함 — 저장소 코드는 읽기만
 
 jobs:
   sync:
@@ -69,7 +73,7 @@ jobs:
           python-version: '3.11'
 
       - name: 📦 의존성 설치
-        run: pip install requests
+        run: pip install requests pycognito      # pycognito = AWS Cognito SRP 로그인(링맥 운영자 로그인용). Secret 이 없으면 쓰이지 않음
 
       - name: 🔎 스크립트 문법 점검
         run: python -m py_compile scripts/sync_ringmac.py
@@ -79,9 +83,12 @@ jobs:
           AURAP_TABLE_API_BASE: ${{ secrets.AURAP_TABLE_API_BASE }}
           RINGMAC_API_BASE:     ${{ secrets.RINGMAC_API_BASE }}
           RINGMAC_API_VERSION:  ${{ secrets.RINGMAC_API_VERSION }}
+          RINGMAC_USERNAME:        ${{ secrets.RINGMAC_USERNAME }}
+          RINGMAC_PASSWORD:        ${{ secrets.RINGMAC_PASSWORD }}
+          RINGMAC_COGNITO_POOL_ID: ${{ secrets.RINGMAC_COGNITO_POOL_ID }}
           DRY_RUN:              ${{ github.event.inputs.dry_run == 'true' && '1' || '0' }}
           RUN_MINUTES:          ${{ github.event_name == 'schedule' && '345' || github.event.inputs.run_minutes }}
-          INTERVAL_SEC:         ${{ github.event_name == 'schedule' && '60' || github.event.inputs.interval_sec }}
+          INTERVAL_SEC:         ${{ github.event_name == 'schedule' && (vars.RINGMAC_INTERVAL_SEC || '300') || github.event.inputs.interval_sec }}
           HISTORY_METRICS:      ${{ vars.RINGMAC_HISTORY_METRICS }}   # 비우면 전체(hr,hrv,spo2,temp,battery,signal), none=이력 끔
         run: python scripts/sync_ringmac.py
 
@@ -91,5 +98,21 @@ jobs:
           echo "=========================================="
           echo "❌ 링맥 수집 실패"
           echo "  실행 시각: $(TZ='Asia/Seoul' date '+%Y-%m-%d %H:%M:%S KST')"
-          echo "  URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          echo "  자세한 내용은 위 단계의 로그를 확인하세요."
           echo "=========================================="
+
+      # ── 다음 실행 이어받기 예약 ──
+      #  조건: 취소된 실행이 아니고, RINGMAC_AUTO=true 이고, dry_run 이 아니며, 반복 실행(예약 또는 run_minutes>0)일 때만.
+      #  새 실행은 concurrency 때문에 이 실행이 끝난 뒤 바로 시작됩니다(대기 후 이어받기). 실패로 끝난 경우도 다시 시도합니다.
+      - name: 🔁 다음 실행 이어받기 예약
+        if: ${{ !cancelled() && vars.RINGMAC_AUTO == 'true' && github.event.inputs.dry_run != 'true' && (github.event_name == 'schedule' || (github.event.inputs.run_minutes != '' && github.event.inputs.run_minutes != '0')) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_INTERVAL: ${{ vars.RINGMAC_INTERVAL_SEC || '300' }}
+        run: |
+          if gh workflow run sync-ringmac.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" \
+               -f dry_run=false -f run_minutes=345 -f interval_sec="$NEXT_INTERVAL"; then
+            echo "OK: 다음 실행을 예약했습니다(이 실행이 끝난 뒤 시작)."
+          else
+            echo "경고: 다음 실행 예약 호출 실패 — 3시간마다 도는 예약(cron)이 보조로 이어받습니다."
+          fi
