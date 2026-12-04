@@ -28,10 +28,12 @@
 - 바뀐 값이 없는 기기는 쓰지 않는다. 업스트림 응답이 비어 있으면 그 회는 아무것도 바꾸지 않고 실패로 친다.
 - DRY_RUN=1 : 1회만 실행. 업스트림만 읽고 저장 계획(건수)만 출력. Table API 는 읽기만 하고 생존 신호도 쓰지 않는다.
 - 측정 이력 : 기기의 측정 시각이 저장된 값과 달라졌을 때(새 측정) tables/ringmac_history 에 1건씩 추가한다(같은 측정은 한 번만).
+             혈압(bp)도 같은 방식으로 쌓는다(169차): value=수축기, value_min=이완기, raw_value·raw_value_min=보정 전 값. 화면 '혈압 추이'가 이 이력을 읽는다.
              5분 간격 수집이면 5분 사이의 중간 측정은 놓칠 수 있다(최신값만 보이기 때문).
 - 환경변수 : AURAP_TABLE_API_BASE(필수·Secret), RINGMAC_API_BASE, RINGMAC_API_VERSION,
              RINGMAC_USERNAME, RINGMAC_PASSWORD, RINGMAC_COGNITO_POOL_ID(로그인용 Secret 3종), RINGMAC_COGNITO_CLIENT_ID(선택·기본값 내장), RINGMAC_COGNITO_REGION(선택·풀 ID 에서 자동), DRY_RUN, RUN_MINUTES(기본 0), INTERVAL_SEC(기본 300, 최소 30),
-             HISTORY_METRICS(기본 hr,hrv,spo2,temp,battery,signal — 쉼표로 일부만 지정, 'none' 이면 이력 저장 끔)
+             HISTORY_METRICS(기본 hr,hrv,spo2,temp,battery,signal,bp — 쉼표로 일부만 지정, 'none' 이면 이력 저장 끔.
+             변수를 직접 지정해 둔 경우 혈압 이력을 쌓으려면 목록에 bp 를 넣어야 한다)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 """
 
@@ -134,6 +136,9 @@ HIST_GROUPS = {
     'temp':    {'value': 'temp_c',  'at': 'temp_at',    'extra': {},                           'drop': ('temp_c', 'temp_at')},
     'battery': {'value': 'battery', 'at': 'battery_at', 'extra': {'unit': 'battery_unit'},    'drop': ('battery', 'battery_unit', 'battery_at')},
     'signal':  {'value': 'signal',  'at': 'signal_at',  'extra': {},                           'drop': ('signal', 'signal_at')},
+    # 169차: 혈압 추이용. value=수축기, value_min=이완기, raw_value·raw_value_min=보정 전 값(링맥 제공값 그대로, 판정·등급 없음)
+    'bp':      {'value': 'bp',      'at': 'bp_at',      'extra': {'value_min': 'bp_min', 'raw_value': 'bp_raw', 'raw_value_min': 'bp_raw_min'},
+                'drop': ('bp', 'bp_min', 'bp_raw', 'bp_raw_min', 'bp_at')},
 }
 
 
@@ -449,6 +454,10 @@ def new_measurements(fields, row, collected_at):
         at, value = fields.get(g['at']), fields.get(g['value'])
         if at is None or value is None:
             continue
+        if metric == 'bp':                      # 혈압 0 이하는 '값 없음' 대체값일 수 있어 추이에 넣지 않음(기기 행에는 그대로 저장)
+            bpn = _num(value)
+            if bpn is None or bpn <= 0:
+                continue
         if row is not None and _same(row.get(g['at']), at):
             continue
         body = {
